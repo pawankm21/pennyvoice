@@ -1,3 +1,5 @@
+name: pennyvoice
+
 # PennyVoice production stack for a single AWS host (Lightsail/EC2).
 # App binds to loopback only; public traffic arrives via Cloudflare Tunnel,
 # so no inbound 80/443 needs to be open on the instance.
@@ -32,6 +34,8 @@ services:
       retries: 10
 
   app:
+    # CI publishes this image to GHCR; `build:` remains for local/Pi builds.
+    image: ghcr.io/pawankm21/pennyvoice:${PENNYVOICE_TAG:-latest}
     build: .
     restart: unless-stopped
     # Cap so PennyVoice coexists with the robot home-brain on the Pi 5.
