@@ -1,0 +1,71 @@
+# PennyVoice production stack for a single AWS host (Lightsail/EC2).
+# App binds to loopback only; public traffic arrives via Cloudflare Tunnel,
+# so no inbound 80/443 needs to be open on the instance.
+#
+# Usage on the server, from the repo root with these files copied in:
+#   cp .env.prod.example .env   # then fill in real secrets (or run deploy.sh)
+#   docker compose -f compose.prod.yaml --profile tunnel up -d --build
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: pennyvoice
+      POSTGRES_USER: pennyvoice
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?set DATABASE_PASSWORD in .env}
+    volumes:
+      - pennyvoice-postgres:/var/lib/postgresql/data
+    # No published ports: the database is reachable only on the compose network.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pennyvoice -d pennyvoice"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    # Cap so PennyVoice coexists with the robot home-brain on the Pi 5.
+    mem_limit: 1g
+    logging: *default-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/pennyvoice
+      DATABASE_USERNAME: pennyvoice
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?set DATABASE_PASSWORD in .env}
+      PENNYVOICE_JWT_SECRET: ${PENNYVOICE_JWT_SECRET:?set PENNYVOICE_JWT_SECRET in .env}
+      COOKIE_SECURE: "true"
+      SERVER_ADDRESS: 0.0.0.0
+      PORT: "8080"
+      # Trust X-Forwarded-For only because the origin is reachable solely
+      # through the Cloudflare Tunnel. Do NOT set this if the app port is
+      # ever exposed directly to the internet (login throttle uses client IP).
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  # Cloudflare Tunnel connector: pennyvoice.pawanmishra.link -> app:8080
+  # Create the tunnel in Cloudflare Zero Trust, put its token in .env.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARED_TOKEN:?set CLOUDFLARED_TOKEN in .env}
+    depends_on:
+      - app
+
+volumes:
+  pennyvoice-postgres:
